@@ -73,62 +73,135 @@ def apply_drum_pattern(inst, beats, role, beat_dur, velocity=100):
         t1 = t0 + (time_per_step * 0.5)
         inst.notes.append(pretty_midi.Note(velocity, note_num, t0, t1))
 
-def generate_midi(template, bpm, key_root, mode, chosen_instruments, output_path):
+def generate_midi(filename, substyle_config, chosen_instrument_ids, channel_map, key_root, mode, bpm, cfg):
+    """
+    Generate a MIDI file from the given configuration.
+
+    Args:
+        filename: Output file path
+        substyle_config: Substyle configuration dict
+        chosen_instrument_ids: List of instrument IDs to include
+        channel_map: Dict mapping instrument IDs to MIDI channels
+        key_root: MIDI note number for the key root
+        mode: Mode name (e.g., 'ionian', 'dorian')
+        bpm: Tempo in beats per minute
+        cfg: Full configuration dict
+    """
+    import random
+
     pm = pretty_midi.PrettyMIDI(initial_tempo=float(bpm))
     beat_dur = 60.0 / float(bpm)
 
-    if 'Drums' in chosen_instruments and 'Drums' in template.get('instruments', {}):
-        drum_instrument_config = template['instruments']['Drums']
+    master_instrument_defs = cfg.get('master_instrument_definitions', {})
+
+    # Get instrument setup from substyle config
+    instrument_setups = {}
+    for item in substyle_config.get("instrument_setup", []):
+        if item.get("instrument_id") in chosen_instrument_ids:
+            instrument_setups[item["instrument_id"]] = item
+
+    # Handle Drums
+    if 'Drums' in chosen_instrument_ids and 'Drums' in instrument_setups:
+        drum_config = instrument_setups['Drums']
         drum_inst = pretty_midi.Instrument(program=0, is_drum=True, name="Drums")
-        
-        drum_pattern_source = template.get('drum_pattern', {})
-        num_bars = template.get('length_bars', 8)
+
+        drum_patterns = drum_config.get('patterns', {})
+        num_bars = substyle_config.get('length_bars', 8)
 
         for bar_idx in range(num_bars):
             bar_start_time = bar_idx * 4 * beat_dur
-            for role, steps_in_pattern in drum_pattern_source.items():
-                if role not in GM_DRUM_MAP:
+            for drum_part_name, pattern_array in drum_patterns.items():
+                if drum_part_name not in GM_DRUM_MAP:
                     continue
-                note_num = GM_DRUM_MAP[role]
+                note_num = GM_DRUM_MAP[drum_part_name]
                 time_per_16th_step = beat_dur / 4.0
 
-                for step_num in steps_in_pattern:
-                    t0 = bar_start_time + (step_num - 1) * time_per_16th_step
-                    t1 = t0 + (time_per_16th_step * 0.5)
-                    drum_inst.notes.append(pretty_midi.Note(100, note_num, t0, t1))
+                if isinstance(pattern_array, list):
+                    for t, hit in enumerate(pattern_array):
+                        if hit:
+                            t0 = bar_start_time + t * time_per_16th_step
+                            t1 = t0 + (time_per_16th_step * 0.5)
+                            velocity = random.randint(90, 110)  # Slight velocity variation
+                            drum_inst.notes.append(pretty_midi.Note(velocity, note_num, t0, t1))
+
         if drum_inst.notes:
             pm.instruments.append(drum_inst)
 
-    instrument_configs = template.get('instruments', {})
-    chords = template.get('chord_progression', ["I"])
-    num_bars_melodic = template.get('length_bars', 8)
+    # Get chord progression
+    chords = substyle_config.get('chord_progression', ["I"])
+    num_bars_melodic = substyle_config.get('length_bars', 8)
 
-    for inst_name, program_num in instrument_configs.items():
-        if inst_name == 'Drums' or inst_name not in chosen_instruments:
+    # Get default MIDI programs for instruments
+    default_programs = {
+        'Bass': 33,  # Acoustic Bass
+        'Guitar': 24,  # Acoustic Guitar (nylon)
+        'Keys': 0,  # Acoustic Grand Piano
+        'Horns': 64,  # Soprano Sax
+        'Horn Section': 61,  # Brass Section
+        'Vocals': 52,  # Choir Aahs
+        'Synth': 80,  # Square Lead
+        'Pads': 88,  # New Age Pad
+        'FX': 96  # FX 1 (rain)
+    }
+
+    # Handle melodic instruments
+    for inst_id in chosen_instrument_ids:
+        if inst_id == 'Drums':
             continue
-        
-        inst_obj = pretty_midi.Instrument(program=int(program_num), name=inst_name)
-        low_range, high_range = INSTRUMENT_RANGES.get(inst_name, (0, 127))
+
+        if inst_id not in channel_map:
+            continue
+
+        channel = channel_map[inst_id]
+        program = default_programs.get(inst_id, 0)
+
+        inst_obj = pretty_midi.Instrument(program=program, name=inst_id)
+        low_range, high_range = INSTRUMENT_RANGES.get(inst_id, (0, 127))
 
         for bar_idx in range(num_bars_melodic):
             current_chord_symbol = chords[bar_idx % len(chords)]
             pitches_for_chord = chord_to_pitches(current_chord_symbol, key_root, mode)
-            
+
             bar_start_time = bar_idx * 4 * beat_dur
-            bar_end_time = (bar_idx + 1) * 4 * beat_dur
-            
-            for pitch in pitches_for_chord:
-                clamped_pitch = clamp_pitch(pitch, low_range, high_range)
-                note = pretty_midi.Note(velocity=80, pitch=clamped_pitch, start=bar_start_time, end=bar_end_time)
-                inst_obj.notes.append(note)
-        
+
+            # Generate notes with rhythm variations
+            # Create 4 quarter notes per bar with some variation
+            num_notes_in_bar = random.choice([4, 8, 16])  # Quarter, eighth, or sixteenth notes
+            note_duration = (4 * beat_dur) / num_notes_in_bar
+
+            for note_idx in range(num_notes_in_bar):
+                # Probabilistically decide if we play a note (creates rhythmic variation)
+                if random.random() > 0.3:  # 70% chance of playing
+                    # Select a pitch from the chord
+                    pitch = random.choice(pitches_for_chord)
+                    # Occasionally add octave variation
+                    if random.random() > 0.7:
+                        pitch += 12 * random.choice([-1, 1])
+
+                    clamped_pitch = clamp_pitch(pitch, low_range, high_range)
+
+                    # Add velocity variation (humanization)
+                    velocity = random.randint(65, 95)
+
+                    # Calculate timing with slight variation
+                    note_start = bar_start_time + (note_idx * note_duration)
+                    note_end = note_start + (note_duration * random.uniform(0.7, 0.95))
+
+                    note = pretty_midi.Note(
+                        velocity=velocity,
+                        pitch=clamped_pitch,
+                        start=note_start,
+                        end=note_end
+                    )
+                    inst_obj.notes.append(note)
+
         if inst_obj.notes:
             pm.instruments.append(inst_obj)
 
-    output_dir = os.path.dirname(output_path)
+    output_dir = os.path.dirname(filename)
     if output_dir and not os.path.exists(output_dir):
         os.makedirs(output_dir)
-        
-    pm.write(output_path)
-    print(f"✔ MIDI file generated: {output_path}")
-    print(f"→ Full path: {os.path.abspath(output_path)}")
+
+    pm.write(filename)
+    print(f"✔ MIDI file generated: {filename}")
+    print(f"→ Full path: {os.path.abspath(filename)}")
